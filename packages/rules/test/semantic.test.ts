@@ -8,6 +8,8 @@ import {
 } from "../src/semantic";
 import { parseCargoJson, parseTscOutput } from "../src/semantic/type-checker";
 import { resolve } from "node:path";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 
 describe("type checker integration", () => {
   describe("resolveAvailableCheckers", () => {
@@ -23,6 +25,25 @@ describe("type checker integration", () => {
       ];
       const available = resolveAvailableCheckers(checkers);
       expect(available.every((c) => c.enabled !== false)).toBe(true);
+    });
+
+    it("finds executable PATH entries without an external which command", () => {
+      if (process.platform === "win32") return;
+      const cwd = mkdtempSync(join(process.cwd(), ".oculus-checker-path-"));
+      const originalPath = process.env.PATH;
+      try {
+        const bin = join(cwd, "bin");
+        mkdirSync(bin);
+        writeFileSync(join(bin, "oculus-fast-checker"), "#!/bin/sh\n", { mode: 0o755 });
+        writeFileSync(join(bin, "oculus-not-executable"), "data", { mode: 0o644 });
+        process.env.PATH = bin;
+        const checkers = ["oculus-fast-checker", "oculus-not-executable"].map((command) =>
+          ({ name: command, command, args: [], format: "tsc" as const, extensions: [".ts"] }));
+        expect(resolveAvailableCheckers(checkers, cwd).map((checker) => checker.command)).toEqual(["oculus-fast-checker"]);
+      } finally {
+        process.env.PATH = originalPath;
+        rmSync(cwd, { recursive: true, force: true });
+      }
     });
   });
 

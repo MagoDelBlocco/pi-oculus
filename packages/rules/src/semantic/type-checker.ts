@@ -15,8 +15,8 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import type { LintDiagnostic } from "../../../lint/src/index";
 
 // ---------------------------------------------------------------------------
@@ -94,6 +94,19 @@ export const DEFAULT_CHECKERS: TypeCheckerConfig[] = [
  */
 function isBinaryAvailable(command: string, cwd = process.cwd()): boolean {
   if (localBinary(command, cwd)) return true;
+
+  if (process.platform !== "win32") {
+    const candidates = command.includes("/")
+      ? [isAbsolute(command) ? command : resolve(cwd, command)]
+      : (process.env.PATH ?? "").split(delimiter).map((dir) => resolve(cwd, dir, command));
+    return candidates.some((candidate) => {
+      try {
+        if (!statSync(candidate).isFile()) return false;
+        accessSync(candidate, constants.X_OK);
+        return true;
+      } catch { return false; }
+    });
+  }
 
   const result = spawnSync("which", [command], {
     encoding: "utf8",

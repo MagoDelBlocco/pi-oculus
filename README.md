@@ -38,6 +38,11 @@ Six packages, each with a single responsibility:
 
 The pi entry point is `index.ts`, which calls into `oculus-core`.
 
+When `async-tools` hands off a shell edit, Oculus keeps the pre-edit snapshot
+and waits for the job's completion marker. It analyzes the final file before
+the next model context is built, whether completion is delivered automatically
+or consumed through `async_tools wait`/`kill`.
+
 ---
 
 ## How It Works
@@ -71,6 +76,9 @@ with at most four linter processes running at once. Each linter:
 
 Linting is batched at `turn_end` rather than per-edit because spawning
 eslint/prettier/biome per tool call is too slow for tight agent loops.
+On POSIX, binary discovery checks executable files on `PATH` directly, so a
+lint pass does not start a `which` process for every linter and type checker.
+Windows keeps its `where` lookup.
 
 #### Stage 2.5: Tree-sitter AST Rules (`turn_end`, after linting)
 

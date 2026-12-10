@@ -184,6 +184,25 @@ describe("tool execution", () => {
 		expect(available).toHaveLength(1);
 	});
 
+	it("finds executable PATH entries without an external which command", async () => {
+		if (process.platform === "win32") return;
+		const cwd = mkdtempSync(join(process.cwd(), ".oculus-lint-path-"));
+		const originalPath = process.env.PATH;
+		try {
+			const bin = join(cwd, "bin");
+			mkdirSync(bin);
+			writeFileSync(join(bin, "oculus-fast-probe"), "#!/bin/sh\n", { mode: 0o755 });
+			writeFileSync(join(bin, "oculus-not-executable"), "data", { mode: 0o644 });
+			process.env.PATH = bin;
+			const configs = ["oculus-fast-probe", "oculus-not-executable"].map((command) =>
+				({ name: command, command, args: [], parser: "generic" as const }));
+			expect((await resolveAvailableLinters(configs, cwd)).map((config) => config.command)).toEqual(["oculus-fast-probe"]);
+		} finally {
+			process.env.PATH = originalPath;
+			rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+
 	it("reports a formatting failure without positional output", async () => {
 		const runner = new LinterRunner([{ name: "formatter", command: process.execPath,
 			args: ["-e", "process.exit(1)"], parser: "status", extensions: [".ts"] }]);

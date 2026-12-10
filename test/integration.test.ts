@@ -98,4 +98,35 @@ describe("oculus integration test", () => {
 		expect(second.messages[0].content).not.toContain("Automated feedback from the oculus diagnostic layer");
 		expect(second.messages[0].content).toContain("## second");
 	});
+
+	for (const completion of ["notification", "wait"] as const) {
+		it(`analyzes a shell edit only after a handed-off job finishes via ${completion}`, async () => {
+			const handlers: Record<string, (e: any, c: any) => Promise<any>> = {};
+			const pi = { on: (name: string, fn: (e: any, c: any) => Promise<any>) => { handlers[name] = fn; } };
+			const state = createState();
+			registerHandlers(pi as any, state);
+			const ctx = { cwd: TEST_DIR, ui: { setStatus: () => {}, notify: () => {}, setWidget: () => {}, theme: { bg: (_: string, value: string) => value, fg: (_: string, value: string) => value } } };
+			await handlers.session_start({}, ctx);
+
+			const filePath = path.join(TEST_DIR, "late.ts");
+			writeFileSync(filePath, "const value = 1;\n");
+			const command = `sleep 10; echo 'debugger;' > '${filePath}'`;
+			await handlers.tool_call({ toolCallId: "bash-1", toolName: "bash", input: { command } }, ctx);
+			await handlers.tool_execution_end({ toolCallId: "bash-1", toolName: "bash", args: { command }, result: { details: { asyncJob: { id: "job-1" } } } }, ctx);
+			await handlers.turn_end({}, ctx);
+			expect(state.fileSnapshots.get(filePath)).toBe("const value = 1;\n");
+			expect([...state.diagnostics.values()]).toHaveLength(0);
+
+			writeFileSync(filePath, "debugger;\n");
+			if (completion === "notification") {
+				await handlers.message_start({ message: { role: "custom", customType: "async-tools:job-result", details: { jobId: "job-1" } } }, ctx);
+			} else {
+				await handlers.tool_execution_end({ toolName: "async_tools", result: { details: { asyncJobCompletion: { id: "job-1", state: "completed" } } } }, ctx);
+			}
+			const result = await handlers.context({ messages: [] }, ctx);
+			expect(result.messages.at(-1).content).toContain("debugger");
+			expect([...state.diagnostics.values()].some((record) => record.diagnostic.rule.includes("debugger"))).toBe(true);
+			expect(state.fileSnapshots.has(filePath)).toBe(false);
+		});
+	}
 });

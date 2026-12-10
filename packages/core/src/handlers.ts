@@ -53,10 +53,54 @@ export function extractDiagnostics(event: ToolResultEvent): unknown[] | null {
 
 export function registerHandlers(pi: ExtensionAPI, state: EngineState): void {
 	let unsubscribeWidget: (() => void) | undefined;
+	const deferredJobs = new Map<string, Set<string>>();
+	const completedJobs = new Set<string>();
+	const deferredPaths = () => new Set([...deferredJobs.values()].flatMap((paths) => [...paths]));
+	const clearTurnSnapshots = () => {
+		const keep = deferredPaths();
+		for (const file of state.fileSnapshots.keys()) if (!keep.has(file)) state.fileSnapshots.delete(file);
+		for (const file of state.fileSnapshotMetrics.keys()) if (!keep.has(file)) state.fileSnapshotMetrics.delete(file);
+		for (const file of state.touchedLines.keys()) if (!keep.has(file)) state.touchedLines.delete(file);
+	};
+
+	async function analyzePending(ctx: { ui?: { notify?: (message: string, level: "info") => void }; exec?: (c: string, a: string[]) => Promise<{ stdout?: string }> }) {
+		if (!state.pendingFileChange) return;
+		state.pendingFileChange = false;
+		const readFile = makeReadFile(ctx);
+		await analyzeChangedFiles(state, readFile);
+		for (const file of state.changedFiles) state.lintPending.add(file);
+		state.pendingReport = buildDiagnosticReport(state);
+		state.changedFiles.clear();
+		if (state.pendingReport) ctx.ui?.notify?.("Oculus: diagnostic report appended to context", "info");
+	}
+
+	async function lintPending(ctx: { cwd?: string; ui?: { notify?: (message: string, level: "info") => void }; exec?: (c: string, a: string[]) => Promise<{ stdout?: string }> }) {
+		if (state.lintPending.size === 0 && state.changedFiles.size === 0) {
+			clearTurnSnapshots();
+			return;
+		}
+		const readFile = makeReadFile(ctx);
+		for (const file of state.lintPending) state.changedFiles.add(file);
+		state.lintPending.clear();
+		await lintChangedFiles(state, readFile);
+		await runAstRules(state, readFile);
+		await runSemanticRules(state, readFile);
+		await runLeanRules(state, readFile, ctx.cwd);
+		await runAutofixSuggestions(state, readFile);
+		state.pendingReport = buildDiagnosticReport(state);
+		state.changedFiles.clear();
+		state.lintResults.clear();
+		state.suggestedFixes.clear();
+		clearTurnSnapshots();
+		if (state.pendingReport) ctx.ui?.notify?.("Oculus: lint report appended to context", "info");
+	}
+
 	pi.on("session_start", async (_event, ctx) => {
 		unsubscribeWidget?.();
 		unsubscribeWidget = undefined;
 		state.reset();
+		deferredJobs.clear();
+		completedJobs.clear();
 
 		const { setupWidget } = await import("../../view/src/index");
 		// Single source of truth: the widget reads from engine state via snapshotFn.
@@ -85,7 +129,14 @@ export function registerHandlers(pi: ExtensionAPI, state: EngineState): void {
 		unsubscribeWidget = state.subscribe(refresh);
 		refresh();
 	});
-	pi.on("session_shutdown", () => { unsubscribeWidget?.(); unsubscribeWidget = undefined; });
+	pi.on("session_shutdown", () => { unsubscribeWidget?.(); unsubscribeWidget = undefined; deferredJobs.clear(); completedJobs.clear(); });
+
+	pi.on("message_start", (event) => {
+		const message = event.message;
+		if (message.role !== "custom" || message.customType !== "async-tools:job-result") return;
+		const jobId = (message.details as { jobId?: unknown } | undefined)?.jobId;
+		if (typeof jobId === "string" && deferredJobs.has(jobId)) completedJobs.add(jobId);
+	});
 
 	pi.on("tool_result", async (event, _ctx) => {
 		const diagnostics = extractDiagnostics(event);
@@ -125,82 +176,58 @@ export function registerHandlers(pi: ExtensionAPI, state: EngineState): void {
 		}
 	});
 
-	pi.on("tool_execution_end", async (_event, ctx) => {
+	pi.on("tool_execution_end", async (event, ctx) => {
+		if (event.toolName === "bash") {
+			const jobId = (event.result as { details?: { asyncJob?: { id?: unknown } } } | undefined)?.details?.asyncJob?.id;
+			if (typeof jobId === "string") {
+				// The result is a handoff placeholder: the shell has not finished.
+				// Keep its pre-edit snapshot across turn boundaries for the real result.
+				const command = (event as { args?: { command?: unknown } }).args?.command;
+				const targets = typeof command === "string" ? shellEditTargets(command, ctx.cwd) : [];
+				if (targets.length > 0) {
+					deferredJobs.set(jobId, new Set(targets));
+					for (const file of targets) state.changedFiles.delete(file);
+					state.pendingFileChange = state.changedFiles.size > 0;
+				}
+			}
+		}
+		if (event.toolName === "async_tools") {
+			const jobId = (event.result as { details?: { asyncJobCompletion?: { id?: unknown } } } | undefined)?.details?.asyncJobCompletion?.id;
+			if (typeof jobId === "string" && deferredJobs.has(jobId)) completedJobs.add(jobId);
+		}
 		if (!state.pendingFileChange) {
 			// Defensive cleanup: if no pending file change, clear stale snapshots
 			// for files not currently in changedFiles. This handles the case where
 			// turn_end didn't fire (model crash, pi reset) and snapshots from a
 			// previous turn would otherwise leak into the next one.
+			const keep = deferredPaths();
 			for (const [file] of state.fileSnapshots) {
-				if (!state.changedFiles.has(file)) {
+				if (!state.changedFiles.has(file) && !keep.has(file)) {
 					state.fileSnapshots.delete(file);
 					state.fileSnapshotMetrics.delete(file);
 				}
 			}
 			return;
 		}
-		state.pendingFileChange = false;
-
-		const readFile = makeReadFile(
-			ctx as { exec?: (c: string, a: string[]) => Promise<{ stdout?: string }> },
-		);
-		await analyzeChangedFiles(state, readFile);
-
-		// Queue the files for end-of-turn linting. Spawning eslint+prettier+biome
-		// per tool execution is too slow for tight agent loops; we batch them.
-		for (const f of state.changedFiles) state.lintPending.add(f);
-
-		state.pendingReport = buildDiagnosticReport(state);
-		state.changedFiles.clear();
-
-		if (state.pendingReport) {
-			ctx?.ui?.notify?.("Oculus: diagnostic report appended to context", "info");
-		}
+		await analyzePending(ctx);
 	});
 
 	pi.on("turn_end", async (_event, ctx) => {
-		if (state.lintPending.size === 0 && state.changedFiles.size === 0) {
-			state.fileSnapshots.clear();
-			state.fileSnapshotMetrics.clear();
-			state.touchedLines.clear();
-			return;
-		}
-
-		const readFile = makeReadFile(
-			ctx as { exec?: (c: string, a: string[]) => Promise<{ stdout?: string }> },
-		);
-
-		// Pull pending lint targets into changedFiles for the lint pass to consume.
-		for (const f of state.lintPending) state.changedFiles.add(f);
-		state.lintPending.clear();
-
-		await lintChangedFiles(state, readFile);
-		// AST rules: tree-sitter structural analysis at turn_end (too slow for per-edit).
-		await runAstRules(state, readFile);
-		// Semantic rules: type checker analysis at turn_end (slowest layer).
-		await runSemanticRules(state, readFile);
-		await runLeanRules(state, readFile, ctx.cwd);
-		// Autofix runs only against files where lint signalled `hasFix: true` —
-		// avoids spawning eslint/prettier a second time for files that nothing
-		// could be done about.
-		await runAutofixSuggestions(state, readFile);
-		state.pendingReport = buildDiagnosticReport(state);
-		state.changedFiles.clear();
-		state.lintResults.clear();
-		state.suggestedFixes.clear();
-
-		// Turn boundary: drop snapshots so the NEXT turn's first edit captures
-		// fresh "pre-turn" state.
-		state.fileSnapshots.clear();
-		state.fileSnapshotMetrics.clear();
-		state.touchedLines.clear();
-
-		if (state.pendingReport) {
-			ctx?.ui?.notify?.("Oculus: lint report appended to context", "info");
-		}
+		await lintPending(ctx);
 	});
 
-	pi.on("context", async (event: ContextEvent, _ctx) => {
+	pi.on("context", async (event: ContextEvent, ctx) => {
+		if (completedJobs.size > 0) {
+			for (const jobId of completedJobs) {
+				const paths = deferredJobs.get(jobId);
+				if (paths) for (const file of paths) state.changedFiles.add(file);
+				deferredJobs.delete(jobId);
+			}
+			completedJobs.clear();
+			state.pendingFileChange = state.changedFiles.size > 0;
+			await analyzePending(ctx);
+			await lintPending(ctx);
+		}
 		const report = state.pendingReport;
 		if (!report) return undefined;
 		state.pendingReport = undefined;

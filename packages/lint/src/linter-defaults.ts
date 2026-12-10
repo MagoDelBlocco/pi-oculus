@@ -8,8 +8,8 @@
  */
 
 import type { LinterConfig } from "./index";
-import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 
 const JS_EXTENSIONS = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"] as const;
@@ -161,11 +161,26 @@ async function probeBinaries(commands: string[], cwd: string): Promise<Set<strin
 /** Check if a single binary exists on PATH. */
 function binaryExists(cmd: string, cwd: string): Promise<boolean> {
 	if (localBinary(cmd, cwd)) return Promise.resolve(true);
+	if (process.platform !== "win32") return Promise.resolve(executableOnPath(cmd, cwd));
 	return new Promise((resolve) => {
 		const probeCmd = process.platform === "win32" ? "where" : "which";
 		const child = spawn(probeCmd, [cmd], { stdio: ["ignore", "ignore", "ignore"] });
 		child.on("close", (code: number) => resolve(code === 0));
 		child.on("error", () => resolve(false));
+	});
+}
+
+/** PATH lookup without starting one `which` process per linter on every edit. */
+function executableOnPath(cmd: string, cwd: string): boolean {
+	const candidates = cmd.includes("/")
+		? [isAbsolute(cmd) ? cmd : resolve(cwd, cmd)]
+		: (process.env.PATH ?? "").split(delimiter).map((dir) => resolve(cwd, dir, cmd));
+	return candidates.some((candidate) => {
+		try {
+			if (!statSync(candidate).isFile()) return false;
+			accessSync(candidate, constants.X_OK);
+			return true;
+		} catch { return false; }
 	});
 }
 
