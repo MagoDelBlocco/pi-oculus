@@ -16,9 +16,11 @@
     "oculus-rules": "file:../rules",
     "oculus-smart": "file:../smart",
     "oculus-lint": "file:../lint",
-    "oculus-view": "file:../view",
-    "@earendil-works/pi-coding-agent": "^1.2.0",
-    "@earendil-works/pi-tui": "^1.2.0"
+    "oculus-view": "file:../view"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
