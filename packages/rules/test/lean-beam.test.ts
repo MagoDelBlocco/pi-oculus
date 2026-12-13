@@ -42,7 +42,7 @@ describe("Lean Beam diagnostics", () => {
         if (request.id === 2) {
           expect(request.params.name).toBe("lean_sync");
           expect(request.params.arguments).toMatchObject({
-            workspace: { root }, path: file, diagnostic_scope: "all", diagnostics_in_result: true,
+            workspace: { root }, path: file, diagnostics: "all",
           });
           queueMicrotask(() => stdout.emit("data", Buffer.from(JSON.stringify({
             jsonrpc: "2.0", id: 2, result: { structuredContent: { diagnostics: { items: [

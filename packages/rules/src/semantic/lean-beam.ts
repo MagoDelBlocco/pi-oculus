@@ -115,7 +115,7 @@ function runProject(root: string, files: string[], timeoutMs: number, spawnBeam:
       clearTimeout(timer);
       timer = setTimeout(() => fail(`Lean Beam timed out after ${timeoutMs}ms${stderr ? `: ${stderr}` : ""}`), timeoutMs);
       send({ jsonrpc: "2.0", id: index + 2, method: "tools/call", params: {
-        name: "lean_sync", arguments: { workspace: { root }, path: resolve(files[index]), diagnostic_scope: "all", diagnostics_in_result: true },
+        name: "lean_sync", arguments: { workspace: { root }, path: resolve(files[index]), diagnostics: "all" },
       } });
     };
     timer = setTimeout(() => fail(`Lean Beam initialization timed out after ${timeoutMs}ms`), timeoutMs);

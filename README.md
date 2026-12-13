@@ -109,7 +109,7 @@ checker is skipped without `npx` downloading it during a turn.
 #### Stage 2.8: Lean Beam (`turn_end`, after semantic checks)
 
 For saved `.lean` files, Oculus calls Beam's
-`lean_sync` MCP tool with `diagnostics_in_result: true`. Beam keeps the Lean LSP
+`lean_sync` MCP tool with `diagnostics: "all"`. Beam keeps the Lean LSP
 workspace context and returns the current errors and warnings as structured
 diagnostics. Files in the same Lean project share one Beam process per batch.
 This requires `lean-beam-mcp` on `PATH`. Oculus uses a Lean/Lake manifest when
